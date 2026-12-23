@@ -137,3 +137,38 @@ func writeTestKubeconfig(t *testing.T, kubeconfig string) string {
 
 	return path
 }
+
+func TestMergeKubeconfigPaths(t *testing.T) {
+	first := writeTestKubeconfig(t, `apiVersion: v1
+kind: Config
+current-context: dev
+clusters:
+- name: test
+  cluster:
+    server: https://example.com
+`)
+	second := writeTestKubeconfig(t, `apiVersion: v1
+kind: Config
+contexts:
+- name: dev
+  context:
+    namespace: dev-ns
+    cluster: test
+    user: test
+users:
+- name: test
+  user:
+    token: test
+`)
+	t.Setenv("KUBECONFIG", first+string(os.PathListSeparator)+second)
+	k := Kekspose{}
+	k.resolveKubeConfigPath()
+	require.NoError(t, k.resolveNamespace())
+	require.Equal(t, "dev-ns", k.Namespace)
+	config, err := k.newClientConfig().ClientConfig()
+	require.NoError(t, err)
+	require.Equal(t, "https://example.com", config.Host)
+	explicit := Kekspose{KubeConfigPath: first}
+	explicit.resolveKubeConfigPath()
+	require.ErrorContains(t, explicit.resolveNamespace(), "dev was not found")
+}
