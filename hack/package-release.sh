@@ -8,7 +8,11 @@ PLATFORMS="${PLATFORMS:-darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 window
 VERSION_NO_V="${VERSION#v}"
 
 mkdir -p "$DIST_DIR"
-rm -f "$DIST_DIR"/*
+# Track only this invocation's artifacts. The output directory may contain unrelated files.
+archives=()
+staging_dir="$(mktemp -d)"
+staging_dir="$(cd "$staging_dir" && pwd)"
+trap 'rm -rf "$staging_dir"' EXIT
 
 for platform in $PLATFORMS; do
   IFS=/ read -r goos goarch <<< "$platform"
@@ -20,18 +24,22 @@ for platform in $PLATFORMS; do
     binary_name="kekspose.exe"
   fi
 
-  staging_dir="$(mktemp -d)"
-
   echo "Building ${platform}"
   env GOOS="$goos" GOARCH="$goarch" go build -o "$staging_dir/$binary_name" .
 
   cp README.md LICENSE "$staging_dir/"
   tar -C "$staging_dir" -czf "$DIST_DIR/${archive_base}.tar.gz" "$binary_name" README.md LICENSE
 
-  rm -rf "$staging_dir"
+  archives+=("./${archive_base}.tar.gz")
 done
+
+if (( ${#archives[@]} == 0 )); then
+  echo "No release platforms selected" >&2
+  exit 1
+fi
 
 (
   cd "$DIST_DIR"
-  shasum -a 256 ./* > checksums.txt
+  shasum -a 256 "${archives[@]}" > "$staging_dir/checksums.txt"
+  mv "$staging_dir/checksums.txt" checksums.txt
 )
