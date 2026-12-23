@@ -518,3 +518,21 @@ func TestStaleReadyCondition(t *testing.T) {
 	cluster.Status.ObservedGeneration = 0
 	assert.True(t, isKafkaReady(cluster), "older resources can omit observedGeneration")
 }
+
+func TestBrokerPoolClusterIdentity(t *testing.T) {
+	cluster := &kafkav1.Kafka{ObjectMeta: metav1.ObjectMeta{Name: "demo", Namespace: "test"}, Status: &kafkav1.KafkaStatus{ClusterId: "new-id"}}
+	pool := &kafkav1.KafkaNodePool{
+		ObjectMeta: metav1.ObjectMeta{Name: "brokers", Namespace: "test", Labels: map[string]string{"strimzi.io/cluster": "demo"}},
+		Spec:       &kafkav1.KafkaNodePoolSpec{Roles: []kafkav1.ProcessRoles{kafkav1.BROKER_PROCESSROLES}, Replicas: 1},
+		Status:     &kafkav1.KafkaNodePoolStatus{NodeIds: []int32{4}, ClusterId: "old-id"},
+	}
+	nodes, err := findNodes(fake.NewSimpleClientset(pool), cluster)
+	assert.Nil(t, nodes)
+	assert.ErrorContains(t, err, "brokers belongs to a different Kafka cluster")
+	for _, id := range []string{"new-id", ""} {
+		pool.Status.ClusterId = id
+		nodes, err = findNodes(fake.NewSimpleClientset(pool), cluster)
+		assert.NoError(t, err)
+		assert.Equal(t, map[int32]string{4: "demo-brokers-4"}, nodes)
+	}
+}
