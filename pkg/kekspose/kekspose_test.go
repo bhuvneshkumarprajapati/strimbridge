@@ -1,6 +1,8 @@
 package kekspose
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -187,4 +189,20 @@ func TestBrokerPortRange(t *testing.T) {
 		require.Error(t, err, "starting port %d", start)
 		require.Nil(t, ports)
 	}
+}
+
+func TestWaitForReady(t *testing.T) {
+	ready := make(chan struct{})
+	close(ready)
+	forwarders := []*PortForwarder{{Ready: ready}, {Ready: make(chan struct{})}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	require.ErrorIs(t, waitForReady(ctx, forwarders, nil), context.Canceled)
+	require.ErrorIs(t, waitForReady(ctx, forwarders[:1], nil), context.Canceled)
+	failures := make(chan error, 1)
+	failure := errors.New("forward failed")
+	failures <- failure
+	require.ErrorIs(t, waitForReady(context.Background(), forwarders, failures), failure)
+	close(forwarders[1].Ready)
+	require.NoError(t, waitForReady(context.Background(), forwarders, nil))
 }
