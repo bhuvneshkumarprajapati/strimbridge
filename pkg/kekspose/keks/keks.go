@@ -196,6 +196,10 @@ func findNodes(strimzi strimziclient.Interface, kafka *strimziapi.Kafka) (map[in
 			return nil, fmt.Errorf("Kafka node pool %s is missing spec", nodePool.Name)
 		}
 		if slices.Contains(nodePool.Spec.Roles, strimziapi.BROKER_PROCESSROLES) {
+			// Compare observed counts only. Desired replicas may differ during scaling.
+			if status := nodePool.Status; status != nil && status.Replicas > 0 && int(status.Replicas) != len(status.NodeIds) {
+				return nil, fmt.Errorf("broker pool %s reports %d replicas but %d node IDs", nodePool.Name, status.Replicas, len(status.NodeIds))
+			}
 			if nodePool.Status != nil && len(nodePool.Status.NodeIds) > 0 {
 				// A cluster recreated under the same name can still have pools reporting the old ID.
 				if kafka.Status != nil && kafka.Status.ClusterId != "" && nodePool.Status.ClusterId != "" && kafka.Status.ClusterId != nodePool.Status.ClusterId {
