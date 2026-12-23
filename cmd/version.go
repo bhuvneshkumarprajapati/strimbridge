@@ -27,6 +27,7 @@ import (
 // versionCmd represents the version command
 var versionCmd = &cobra.Command{
 	Use:   "version",
+	Args:  cobra.NoArgs,
 	Short: "Shows the Keksposé version",
 	Long:  `Shows a version of the Keksposé application.`,
 	Run: func(cmd *cobra.Command, args []string) {
