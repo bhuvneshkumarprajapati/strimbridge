@@ -484,3 +484,21 @@ func TestInvalidBrokerPools(t *testing.T) {
 	_, err = findNodes(fake.NewSimpleClientset(incomplete), cluster)
 	assert.ErrorContains(t, err, "missing spec")
 }
+
+func TestIncompleteListenerConfiguration(t *testing.T) {
+	cluster := &kafkav1.Kafka{}
+	_, err := findListener(cluster, "", false)
+	assert.ErrorContains(t, err, "spec.kafka")
+	cluster.Spec = &kafkav1.KafkaSpec{}
+	_, err = findListener(cluster, "plain", false)
+	assert.ErrorContains(t, err, "spec.kafka")
+	cluster.Spec.Kafka = &kafkav1.KafkaClusterSpec{}
+	for _, port := range []int32{-1, 0, 65536} {
+		cluster.Spec.Kafka.Listeners = []kafkav1.GenericKafkaListener{{Name: "plain", Port: port}}
+		for _, name := range []string{"", "plain"} {
+			listener, err := findListener(cluster, name, false)
+			assert.Nil(t, listener)
+			assert.ErrorContains(t, err, "invalid port")
+		}
+	}
+}

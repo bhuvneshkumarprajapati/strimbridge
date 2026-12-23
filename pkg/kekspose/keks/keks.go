@@ -102,6 +102,10 @@ func isKafkaReady(kafka *strimziapi.Kafka) bool {
 }
 
 func findListener(kafka *strimziapi.Kafka, listenerName string, allowInsecureTLS bool) (*strimziapi.GenericKafkaListener, error) {
+	if kafka.Spec == nil || kafka.Spec.Kafka == nil {
+		return nil, fmt.Errorf("Kafka cluster %s is missing spec.kafka", kafka.Name)
+	}
+
 	var listener *strimziapi.GenericKafkaListener
 	var err error
 
@@ -119,6 +123,10 @@ func findListener(kafka *strimziapi.Kafka, listenerName string, allowInsecureTLS
 
 	if listener == nil {
 		return nil, fmt.Errorf("failed to find listener")
+	}
+
+	if listener.Port < 1 || listener.Port > 65535 {
+		return nil, fmt.Errorf("Kafka listener %s has invalid port %d", listener.Name, listener.Port)
 	}
 
 	slog.Info("Found suitable port", "port", listener.Port, "listener", listener.Name, "tls", listener.Tls)
