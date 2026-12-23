@@ -193,3 +193,43 @@ func TestFailedStreamSetup(t *testing.T) {
 		}
 	}
 }
+
+type listenerConnection struct{ httpstream.Connection }
+
+func (listenerConnection) CloseChan() <-chan bool { return nil }
+
+func TestGetPortsOnlyReturnsSuccessfulBindings(t *testing.T) {
+	busy, err := net.Listen("tcp4", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer busy.Close()
+	stop := make(chan struct{})
+	close(stop)
+	pf := &ProxiedForwarder{
+		addresses: []listenAddress{{address: "127.0.0.1", protocol: "tcp4", failureMode: "any"}},
+		ports:     []ProxiedPort{{Local: uint16(busy.Addr().(*net.TCPAddr).Port), Remote: 9092}, {Remote: 9093}},
+		Ready:     make(chan struct{}), stopChan: stop, streamConn: listenerConnection{},
+	}
+	defer pf.Close()
+	require.NoError(t, pf.forward())
+	ports, err := pf.GetPorts()
+	require.NoError(t, err)
+	require.Len(t, ports, 1)
+	require.Equal(t, uint16(9093), ports[0].Remote)
+	require.NotZero(t, ports[0].Local)
+	ports[0].Remote = 0
+	again, err := pf.GetPorts()
+	require.NoError(t, err)
+	require.Equal(t, uint16(9093), again[0].Remote)
+}
+
+func TestPartialBindRollsBackListeners(t *testing.T) {
+	pf := &ProxiedForwarder{streamConn: listenerConnection{}, addresses: []listenAddress{
+		{address: "127.0.0.1", protocol: "tcp4", failureMode: "any"},
+		{address: "127.0.0.1", protocol: "tcp4", failureMode: "any"},
+	}}
+	defer pf.Close()
+	port := ProxiedPort{Remote: 9092}
+	require.Error(t, pf.listenOnPort(&port))
+	require.NotZero(t, port.Local)
+	require.Empty(t, pf.listeners)
+}
