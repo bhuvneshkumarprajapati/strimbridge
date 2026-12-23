@@ -97,7 +97,10 @@ func (k *Kekspose) ExposeKafka() error {
 	errors := make(chan error, len(keks.Nodes))
 
 	// Prepare the mapping
-	portMapping := k.preparePortMapping(keks)
+	portMapping, err := k.preparePortMapping(keks)
+	if err != nil {
+		return err
+	}
 
 	// Prepare forwarders
 	portForwarders := k.preparePortForwarders(kubeconfig, kubeclient, keks, portMapping)
@@ -218,7 +221,13 @@ func (k *Kekspose) resolveNamespace() error {
 	return nil
 }
 
-func (k *Kekspose) preparePortMapping(keks *keks2.Keks) map[int32]uint32 {
+func (k *Kekspose) preparePortMapping(keks *keks2.Keks) (map[int32]uint32, error) {
+	// Port zero would bind an ephemeral port while advertising localhost:0.
+	const maxPort = 65535
+	if k.StartingPort == 0 || k.StartingPort > maxPort || len(keks.Nodes) > int(maxPort+1-k.StartingPort) {
+		return nil, fmt.Errorf("cannot assign %d broker ports starting at %d within 1-65535", len(keks.Nodes), k.StartingPort)
+	}
+
 	portMapping := make(map[int32]uint32)
 	nextPort := k.StartingPort
 
@@ -227,7 +236,7 @@ func (k *Kekspose) preparePortMapping(keks *keks2.Keks) map[int32]uint32 {
 		nextPort++
 	}
 
-	return portMapping
+	return portMapping, nil
 }
 
 func (k *Kekspose) preparePortForwarders(kubeconfig *rest.Config, kubeclient *kubernetes.Clientset, keks *keks2.Keks, portMapping map[int32]uint32) []*PortForwarder {
