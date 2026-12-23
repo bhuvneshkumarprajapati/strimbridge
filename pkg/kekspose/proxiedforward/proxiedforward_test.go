@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/scholzj/proksy"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/util/httpstream"
@@ -232,4 +233,30 @@ func TestPartialBindRollsBackListeners(t *testing.T) {
 	require.Error(t, pf.listenOnPort(&port))
 	require.NotZero(t, port.Local)
 	require.Empty(t, pf.listeners)
+}
+
+type recordingDialer struct{ called bool }
+
+func (d *recordingDialer) Dial(...string) (httpstream.Connection, string, error) {
+	d.called = true
+	return nil, "", io.ErrClosedPipe
+}
+
+func TestForwarderStartup(t *testing.T) {
+	ports := []string{"9092"}
+	engine := proksy.NewEngine()
+	dialer := &recordingDialer{}
+	_, err := New(nil, ports, nil, nil, false, engine)
+	assert.ErrorContains(t, err, "dialer")
+	_, err = New(dialer, ports, nil, nil, false, nil)
+	assert.ErrorContains(t, err, "engine")
+	stop := make(chan struct{})
+	close(stop)
+	pf, err := New(dialer, ports, stop, nil, false, engine)
+	require.NoError(t, err)
+	assert.NoError(t, pf.ForwardPorts())
+	assert.False(t, dialer.called)
+	active, err := New(dialer, ports, nil, nil, false, engine)
+	require.NoError(t, err)
+	assert.ErrorIs(t, active.ForwardPorts(), io.ErrClosedPipe)
 }
