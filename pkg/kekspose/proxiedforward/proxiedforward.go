@@ -258,6 +258,13 @@ func (pf *ProxiedForwarder) forward() error {
 		return fmt.Errorf("unable to listen on any of the requested ports: %v", pf.ports)
 	}
 
+	// A pod can disconnect while the local listeners are being bound.
+	select {
+	case <-pf.streamConn.CloseChan():
+		return ErrLostConnectionToPod
+	default:
+	}
+
 	pf.ports = bound
 	if pf.Ready != nil {
 		close(pf.Ready)
