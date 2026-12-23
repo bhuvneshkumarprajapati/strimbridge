@@ -10,7 +10,7 @@ VERSION_NO_V="${VERSION#v}"
 mkdir -p "$DIST_DIR"
 # Track only this invocation's artifacts. The output directory may contain unrelated files.
 archives=()
-staging_dir="$(mktemp -d)"
+staging_dir="$(mktemp -d "$DIST_DIR/.release.XXXXXXXX")"
 staging_dir="$(cd "$staging_dir" && pwd)"
 trap 'rm -rf "$staging_dir"' EXIT
 
@@ -28,7 +28,7 @@ for platform in $PLATFORMS; do
   env GOOS="$goos" GOARCH="$goarch" go build -o "$staging_dir/$binary_name" .
 
   cp README.md LICENSE "$staging_dir/"
-  tar -C "$staging_dir" -czf "$DIST_DIR/${archive_base}.tar.gz" "$binary_name" README.md LICENSE
+  tar -C "$staging_dir" -czf "$staging_dir/${archive_base}.tar.gz" "$binary_name" README.md LICENSE
 
   archives+=("./${archive_base}.tar.gz")
 done
@@ -38,8 +38,11 @@ if (( ${#archives[@]} == 0 )); then
   exit 1
 fi
 
+# Finish every build and checksum before replacing a previous release.
 (
-  cd "$DIST_DIR"
-  shasum -a 256 "${archives[@]}" > "$staging_dir/checksums.txt"
-  mv "$staging_dir/checksums.txt" checksums.txt
+  cd "$staging_dir"
+  shasum -a 256 "${archives[@]}" > checksums.txt
 )
+for archive in "${archives[@]}" checksums.txt; do
+  mv "$staging_dir/$archive" "$DIST_DIR/$archive"
+done
