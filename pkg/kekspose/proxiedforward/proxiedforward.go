@@ -190,6 +190,12 @@ func NewOnAddresses(dialer httpstream.Dialer, addresses []string, ports []string
 	if err != nil {
 		return nil, err
 	}
+	if dialer == nil {
+		return nil, errors.New("a port forward dialer is required")
+	}
+	if engine == nil {
+		return nil, errors.New("a proxy engine is required")
+	}
 	return &ProxiedForwarder{
 		dialer:    dialer,
 		addresses: parsedAddresses,
@@ -205,14 +211,24 @@ func NewOnAddresses(dialer httpstream.Dialer, addresses []string, ports []string
 // open until stopChan is closed.
 func (pf *ProxiedForwarder) ForwardPorts() error {
 	defer pf.Close()
+	select {
+	case <-pf.stopChan:
+		return nil
+	default:
+	}
 
 	var err error
 	var protocol string
 	pf.streamConn, protocol, err = pf.dialer.Dial(PortForwardProtocolV1Name)
 	if err != nil {
-		return fmt.Errorf("error upgrading connection: %s", err)
+		return fmt.Errorf("error upgrading connection: %w", err)
 	}
 	defer pf.streamConn.Close()
+	select {
+	case <-pf.stopChan:
+		return nil
+	default:
+	}
 	if protocol != PortForwardProtocolV1Name {
 		return fmt.Errorf("unable to negotiate protocol: client supports %q, server returned %q", PortForwardProtocolV1Name, protocol)
 	}
