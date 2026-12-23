@@ -206,3 +206,32 @@ func TestWaitForReady(t *testing.T) {
 	close(forwarders[1].Ready)
 	require.NoError(t, waitForReady(context.Background(), forwarders, nil))
 }
+
+func TestExposeKafkaDoesNotCacheDiscoveredNamespace(t *testing.T) {
+	path := writeTestKubeconfig(t, `apiVersion: v1
+kind: Config
+current-context: dev
+contexts:
+- name: dev
+  context:
+    namespace: dev-ns
+    cluster: missing
+- name: other
+  context:
+    cluster: missing
+`)
+	k := Kekspose{KubeConfigPath: path}
+	require.ErrorContains(t, k.ExposeKafka(), "failed to create Kubernetes client configuration")
+	require.Empty(t, k.Namespace)
+	k.Context = "other"
+	require.ErrorContains(t, k.ExposeKafka(), "failed to determine the namespace")
+}
+
+func TestExposeKafkaDoesNotCacheDefaultConfigPath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("KUBECONFIG", "")
+	k := Kekspose{}
+	require.Error(t, k.ExposeKafka())
+	require.Empty(t, k.KubeConfigPath)
+}

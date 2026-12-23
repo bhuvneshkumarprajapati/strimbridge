@@ -56,7 +56,8 @@ type Kekspose struct {
 	BodyAPIKeys []int16
 }
 
-func (k *Kekspose) ExposeKafka() error {
+// ExposeKafka resolves defaults on a per-run copy so later contexts cannot reuse stale settings.
+func (k Kekspose) ExposeKafka() error {
 	k.resolveKubeConfigPath()
 	clientConfig := k.newClientConfig()
 
