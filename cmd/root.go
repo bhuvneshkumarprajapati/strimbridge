@@ -42,6 +42,7 @@ var traceApis []string
 // rootCmd represents the base command when called without any subcommands
 var rootCmd = &cobra.Command{
 	Use:           "kekspose",
+	Args:          cobra.NoArgs,
 	Short:         "Expose your Kafka cluster outside your Minikube, Kind, or Docker Desktop clusters",
 	Long:          `Expose your Kafka cluster outside your Minikube, Kind, or Docker Desktop clusters`,
 	SilenceErrors: true,
@@ -91,8 +92,12 @@ var rootCmd = &cobra.Command{
 // API keys, matching case-insensitively against the protocol registry. It returns an error naming
 // any API it does not recognise, so a typo fails fast rather than silently logging nothing.
 func resolveAPIKeys(names []string) ([]int16, error) {
-	if len(names) == 0 {
+	if names == nil {
 		return nil, nil
+	}
+
+	if len(names) == 0 {
+		return nil, fmt.Errorf("expected at least one Kafka API name")
 	}
 
 	// Build a case-insensitive name -> key index from the generated registry.
@@ -107,7 +112,7 @@ func resolveAPIKeys(names []string) ([]int16, error) {
 	for _, name := range names {
 		name = strings.TrimSpace(name)
 		if name == "" {
-			continue
+			return nil, fmt.Errorf("empty Kafka API name")
 		}
 		key, ok := index[strings.ToLower(name)]
 		if !ok {
