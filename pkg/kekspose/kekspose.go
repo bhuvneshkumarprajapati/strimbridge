@@ -164,7 +164,14 @@ func waitForReady(ctx context.Context, forwarders []*PortForwarder, failures <-c
 			return err
 		}
 	}
-	return ctx.Err()
+	// A ready channel and a queued forwarding failure can both be selected.
+	// Drain an already reported failure before announcing the bootstrap address.
+	select {
+	case err := <-failures:
+		return err
+	default:
+		return ctx.Err()
+	}
 }
 
 func (k *Kekspose) resolveKubeConfigPath() {
