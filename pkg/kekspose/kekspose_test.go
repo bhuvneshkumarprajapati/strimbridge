@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/scholzj/kekspose/pkg/kekspose/keks"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -171,4 +173,18 @@ users:
 	explicit := Kekspose{KubeConfigPath: first}
 	explicit.resolveKubeConfigPath()
 	require.ErrorContains(t, explicit.resolveNamespace(), "dev was not found")
+}
+
+func TestBrokerPortRange(t *testing.T) {
+	cluster := &keks.Keks{Nodes: map[int32]string{19: "b", 3: "a"}}
+	k := Kekspose{StartingPort: 65534}
+	ports, err := k.preparePortMapping(cluster)
+	require.NoError(t, err)
+	require.Equal(t, map[int32]uint32{3: 65534, 19: 65535}, ports)
+	for _, start := range []uint32{0, 65535, 65536, ^uint32(0)} {
+		k.StartingPort = start
+		ports, err = k.preparePortMapping(cluster)
+		require.Error(t, err, "starting port %d", start)
+		require.Nil(t, ports)
+	}
 }
