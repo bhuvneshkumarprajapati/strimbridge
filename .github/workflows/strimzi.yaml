@@ -52,6 +52,12 @@ jobs:
             kafka:
               version: 4.1.1
               listeners:
+                - name: mutual
+                  type: internal
+                  port: 9093
+                  tls: true
+                  authentication:
+                    type: tls
                 - name: plain
                   type: internal
                   port: 9092
@@ -66,7 +72,23 @@ jobs:
           kubectl wait -n myproject kafka/demo --for=condition=Ready --timeout=8m
       - name: Check metadata and round-trip a record through the proxy
         run: |
-          ./kekspose --context kind-integration -n myproject -c demo -l plain -p 19093 >proxy.log 2>&1 &
+          python3 - <<'PYTHON'
+          import socket
+          import subprocess
+
+          with socket.socket() as busy:
+              busy.bind(("127.0.0.1", 0))
+              busy.listen()
+              port = str(busy.getsockname()[1])
+              result = subprocess.run(
+                  ["./kekspose", "-n", "myproject", "-c", "demo", "-l", "plain", "-p", port],
+                  capture_output=True, text=True, timeout=30,
+              )
+              print(result.stderr)
+              assert result.returncode != 0 and "address already in use" in result.stderr
+              assert "Port forwarding is ready" not in result.stderr
+          PYTHON
+          ./kekspose --context kind-integration -n myproject -c demo --allow-insecure-tls -p 19093 >proxy.log 2>&1 &
           pid=$!
           trap 'kill -TERM "$pid" 2>/dev/null || true; cat proxy.log' EXIT
           for i in {1..60}; do

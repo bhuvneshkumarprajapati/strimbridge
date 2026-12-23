@@ -30,16 +30,18 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/scholzj/proksy"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/httpstream"
-	"k8s.io/apimachinery/pkg/util/runtime"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	netutils "k8s.io/utils/net"
 )
 
@@ -283,14 +285,20 @@ func (pf *ProxiedForwarder) forward() error {
 // listenOnPort delegates listener creation and waits for connections on requested bind addresses.
 // An error is raised based on address groups (default and localhost) and their failure modes
 func (pf *ProxiedForwarder) listenOnPort(port *ProxiedPort) error {
-	var errors []error
+	var bindErrors []error
+	var occupied bool
 	var pending []net.Listener
 	failCounters := make(map[string]int, 2)
 	successCounters := make(map[string]int, 2)
 	for _, addr := range pf.addresses {
 		listener, err := pf.getListener(addr.protocol, addr.address, port)
 		if err != nil {
-			errors = append(errors, err)
+			bindErrors = append(bindErrors, err)
+			// A missing IP family is optional for localhost. A conflicting listener
+			// would route some clients to another process on the advertised port.
+			const wsaAddressInUse syscall.Errno = 10048
+			occupied = occupied || errors.Is(err, syscall.EADDRINUSE) ||
+				(runtime.GOOS == "windows" && errors.Is(err, wsaAddressInUse))
 			failCounters[addr.failureMode]++
 		} else {
 			pending = append(pending, listener)
@@ -298,11 +306,11 @@ func (pf *ProxiedForwarder) listenOnPort(port *ProxiedPort) error {
 		}
 	}
 	// Only start accepting connections once all required addresses are bound.
-	if (successCounters["all"] == 0 && failCounters["all"] > 0) || failCounters["any"] > 0 {
+	if occupied || (successCounters["all"] == 0 && failCounters["all"] > 0) || failCounters["any"] > 0 {
 		for _, listener := range pending {
 			_ = listener.Close()
 		}
-		return fmt.Errorf("Listeners failed to create with the following errors: %v", errors)
+		return fmt.Errorf("failed to create listeners: %w", errors.Join(bindErrors...))
 	}
 	for _, listener := range pending {
 		pf.listeners = append(pf.listeners, listener)
@@ -316,7 +324,7 @@ func (pf *ProxiedForwarder) listenOnPort(port *ProxiedPort) error {
 func (pf *ProxiedForwarder) getListener(protocol string, hostname string, port *ProxiedPort) (net.Listener, error) {
 	listener, err := net.Listen(protocol, net.JoinHostPort(hostname, strconv.Itoa(int(port.Local))))
 	if err != nil {
-		return nil, fmt.Errorf("unable to create listener: Error %s", err)
+		return nil, fmt.Errorf("unable to create listener: %w", err)
 	}
 	listenerAddress := listener.Addr().String()
 	host, localPort, _ := net.SplitHostPort(listenerAddress)
@@ -344,7 +352,7 @@ func (pf *ProxiedForwarder) waitForConnection(listener net.Listener, port Proxie
 			if err != nil {
 				// TODO consider using something like https://github.com/hydrogen18/stoppableListener?
 				if !strings.Contains(strings.ToLower(err.Error()), networkClosedError) {
-					runtime.HandleError(fmt.Errorf("error accepting connection on port %d: %v", port.Local, err))
+					utilruntime.HandleError(fmt.Errorf("error accepting connection on port %d: %v", port.Local, err))
 				}
 				return
 			}
@@ -377,7 +385,7 @@ func (pf *ProxiedForwarder) handleConnection(conn net.Conn, port ProxiedPort) {
 	headers.Set(v1.PortForwardRequestIDHeader, strconv.Itoa(requestID))
 	errorStream, err := pf.streamConn.CreateStream(headers)
 	if err != nil {
-		runtime.HandleError(fmt.Errorf("error creating error stream for port %d -> %d: %v", port.Local, port.Remote, err))
+		utilruntime.HandleError(fmt.Errorf("error creating error stream for port %d -> %d: %v", port.Local, port.Remote, err))
 		return
 	}
 	// we're not writing to this stream
@@ -403,7 +411,7 @@ func (pf *ProxiedForwarder) handleConnection(conn net.Conn, port ProxiedPort) {
 	dataStream, err := pf.streamConn.CreateStream(headers)
 	if err != nil {
 		_ = errorStream.Reset()
-		runtime.HandleError(fmt.Errorf("error creating forwarding stream for port %d -> %d: %v", port.Local, port.Remote, err))
+		utilruntime.HandleError(fmt.Errorf("error creating forwarding stream for port %d -> %d: %v", port.Local, port.Remote, err))
 		return
 	}
 	defer pf.streamConn.RemoveStreams(dataStream)
@@ -412,7 +420,7 @@ func (pf *ProxiedForwarder) handleConnection(conn net.Conn, port ProxiedPort) {
 	if err != nil {
 		_ = dataStream.Reset()
 		_ = errorStream.Reset()
-		runtime.HandleError(fmt.Errorf("error establishing TLS for port %d -> %d: %v", port.Local, port.Remote, err))
+		utilruntime.HandleError(fmt.Errorf("error establishing TLS for port %d -> %d: %v", port.Local, port.Remote, err))
 		return
 	}
 
@@ -438,7 +446,7 @@ func (pf *ProxiedForwarder) handleConnection(conn net.Conn, port ProxiedPort) {
 	// always expect something on errorChan (it may be nil)
 	err = <-errorChan
 	if err != nil {
-		runtime.HandleError(err)
+		utilruntime.HandleError(err)
 		pf.streamConn.Close()
 	}
 }
@@ -462,7 +470,7 @@ func (pf *ProxiedForwarder) Close() {
 	// stop all listeners
 	for _, l := range pf.listeners {
 		if err := l.Close(); err != nil {
-			runtime.HandleError(fmt.Errorf("error closing listener: %v", err))
+			utilruntime.HandleError(fmt.Errorf("error closing listener: %v", err))
 		}
 	}
 }
