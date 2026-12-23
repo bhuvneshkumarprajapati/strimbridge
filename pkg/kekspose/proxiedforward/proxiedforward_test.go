@@ -281,3 +281,16 @@ func TestDisconnectedPodNeverSignalsReady(t *testing.T) {
 	_, err := pf.GetPorts()
 	require.ErrorContains(t, err, "listeners not ready")
 }
+
+func TestLocalhostCannotShareBrokerPortWithAnotherProcess(t *testing.T) {
+	busy, err := net.Listen("tcp4", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer busy.Close()
+	port := ProxiedPort{Local: uint16(busy.Addr().(*net.TCPAddr).Port), Remote: 9092}
+	addresses, err := parseAddresses([]string{"localhost"})
+	require.NoError(t, err)
+	pf := ProxiedForwarder{streamConn: listenerConnection{}, addresses: addresses}
+	defer pf.Close()
+	require.Error(t, pf.listenOnPort(&port))
+	require.Empty(t, pf.listeners)
+}
