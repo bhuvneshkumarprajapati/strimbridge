@@ -536,3 +536,21 @@ func TestBrokerPoolClusterIdentity(t *testing.T) {
 		assert.Equal(t, map[int32]string{4: "demo-brokers-4"}, nodes)
 	}
 }
+
+func TestMutualTLSListenerIsUnsupported(t *testing.T) {
+	mtls := kafkav1.GenericKafkaListener{Name: "mutual", Tls: true, Port: 9093, Authentication: &kafkav1.KafkaListenerAuthentication{Type: kafkav1.TLS_KAFKALISTENERAUTHENTICATIONTYPE}}
+	spec := &kafkav1.KafkaClusterSpec{Listeners: []kafkav1.GenericKafkaListener{mtls}}
+	cluster := &kafkav1.Kafka{Spec: &kafkav1.KafkaSpec{Kafka: spec}}
+	for _, allow := range []bool{false, true} {
+		for _, name := range []string{"", "mutual"} {
+			listener, err := findListener(cluster, name, allow)
+			assert.Nil(t, listener)
+			assert.ErrorContains(t, err, "mTLS")
+		}
+	}
+	plain := kafkav1.GenericKafkaListener{Name: "plain", Port: 9092}
+	spec.Listeners = append(spec.Listeners, plain)
+	listener, err := findListener(cluster, "", true)
+	assert.NoError(t, err)
+	assert.Equal(t, &plain, listener)
+}
