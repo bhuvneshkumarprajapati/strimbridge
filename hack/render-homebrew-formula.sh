@@ -41,6 +41,12 @@ formula_class() {
 
 FORMULA_CLASS="$(formula_class "$FORMULA_NAME")"
 
+# Resolve checksums before writing any formula. Failures inside a heredoc would be masked by cat.
+darwin_arm64_sha="$(sha256 "$darwin_arm64")"
+darwin_amd64_sha="$(sha256 "$darwin_amd64")"
+linux_arm64_sha="$(sha256 "$linux_arm64")"
+linux_amd64_sha="$(sha256 "$linux_amd64")"
+
 cat <<EOF
 class ${FORMULA_CLASS} < Formula
   desc "Keksposé: Expose your Kafka cluster outside your Minikube, Kind, or Docker Desktop clusters"
@@ -51,18 +57,18 @@ class ${FORMULA_CLASS} < Formula
   if OS.mac?
     if Hardware::CPU.arm?
       url "https://github.com/${REPOSITORY}/releases/download/${VERSION}/${darwin_arm64}"
-      sha256 "$(sha256 "$darwin_arm64")"
+      sha256 "${darwin_arm64_sha}"
     else
       url "https://github.com/${REPOSITORY}/releases/download/${VERSION}/${darwin_amd64}"
-      sha256 "$(sha256 "$darwin_amd64")"
+      sha256 "${darwin_amd64_sha}"
     end
   elsif OS.linux?
     if Hardware::CPU.arm?
       url "https://github.com/${REPOSITORY}/releases/download/${VERSION}/${linux_arm64}"
-      sha256 "$(sha256 "$linux_arm64")"
+      sha256 "${linux_arm64_sha}"
     else
       url "https://github.com/${REPOSITORY}/releases/download/${VERSION}/${linux_amd64}"
-      sha256 "$(sha256 "$linux_amd64")"
+      sha256 "${linux_amd64_sha}"
     end
   end
 
