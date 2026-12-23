@@ -260,3 +260,24 @@ func TestForwarderStartup(t *testing.T) {
 	require.NoError(t, err)
 	assert.ErrorIs(t, active.ForwardPorts(), io.ErrClosedPipe)
 }
+
+type disconnectedPod struct {
+	httpstream.Connection
+	closed chan bool
+}
+
+func (c disconnectedPod) CloseChan() <-chan bool { return c.closed }
+
+func TestDisconnectedPodNeverSignalsReady(t *testing.T) {
+	closed := make(chan bool)
+	close(closed)
+	pf := ProxiedForwarder{
+		streamConn: disconnectedPod{closed: closed},
+		addresses:  []listenAddress{{address: "127.0.0.1", protocol: "tcp4", failureMode: "any"}},
+		ports:      []ProxiedPort{{Remote: 9092}}, Ready: make(chan struct{}),
+	}
+	defer pf.Close()
+	require.ErrorIs(t, pf.forward(), ErrLostConnectionToPod)
+	_, err := pf.GetPorts()
+	require.ErrorContains(t, err, "listeners not ready")
+}

@@ -235,3 +235,14 @@ func TestExposeKafkaDoesNotCacheDefaultConfigPath(t *testing.T) {
 	require.Error(t, k.ExposeKafka())
 	require.Empty(t, k.KubeConfigPath)
 }
+
+func TestReadyDoesNotMaskQueuedFailure(t *testing.T) {
+	ready := make(chan struct{})
+	close(ready)
+	failure := errors.New("pod disconnected")
+	for range 32 {
+		failures := make(chan error, 1)
+		failures <- failure
+		require.ErrorIs(t, waitForReady(context.Background(), []*PortForwarder{{Ready: ready}}, failures), failure)
+	}
+}
