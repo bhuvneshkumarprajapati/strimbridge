@@ -136,15 +136,26 @@ func findListener(kafka *strimziapi.Kafka, listenerName string, allowInsecureTLS
 	return listener, nil
 }
 
+func requiresClientCertificate(listener strimziapi.GenericKafkaListener) bool {
+	return listener.Authentication != nil && listener.Authentication.Type == strimziapi.TLS_KAFKALISTENERAUTHENTICATIONTYPE
+}
+
 func findFirstSuitableListener(kafka *strimziapi.Kafka, allowInsecureTLS bool) (*strimziapi.GenericKafkaListener, error) {
+	onlyMutualTLS := len(kafka.Spec.Kafka.Listeners) > 0
 	for _, listener := range kafka.Spec.Kafka.Listeners {
+		if requiresClientCertificate(listener) {
+			continue
+		}
+		onlyMutualTLS = false
 		if !listener.Tls || allowInsecureTLS {
 			slog.Info("Found suitable listener", "listener", listener.Name, "tls", listener.Tls)
 			return &listener, nil
 		}
 	}
 
-	// We did not find the listener with the right name
+	if onlyMutualTLS {
+		return nil, fmt.Errorf("all Kafka listeners require unsupported mTLS authentication")
+	}
 	if allowInsecureTLS {
 		return nil, fmt.Errorf("no Kafka listener found")
 	}
@@ -154,6 +165,9 @@ func findFirstSuitableListener(kafka *strimziapi.Kafka, allowInsecureTLS bool) (
 func findListenerByName(kafka *strimziapi.Kafka, listenerName string, allowInsecureTLS bool) (*strimziapi.GenericKafkaListener, error) {
 	for _, listener := range kafka.Spec.Kafka.Listeners {
 		if listener.Name == listenerName {
+			if requiresClientCertificate(listener) {
+				return nil, fmt.Errorf("Kafka listener %s requires unsupported mTLS authentication", listenerName)
+			}
 			if listener.Tls && !allowInsecureTLS {
 				//goland:noinspection GoErrorStringFormat
 				return nil, fmt.Errorf("Kafka listener with name %s exists, but has unsupported configuration (TLS encryption is enabled). Use --allow-insecure-tls to allow it", listenerName)
