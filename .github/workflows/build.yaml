@@ -1,46 +1,122 @@
-name: Build Keksposé
+name: CI and release
 on:
+  pull_request:
   push:
-    branches:
-      - 'main'
-    tags:
-      - '*'
+    branches: [main]
+    tags: ['v*.*.*']
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: pipeline-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
+  checks:
+    uses: ./.github/workflows/pr.yaml
 
+  integration:
+    uses: ./.github/workflows/strimzi.yaml
+
+  packages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [linux, darwin, windows]
+        arch: [amd64, arm64]
     steps:
-      - uses: actions/checkout@v7
-      - name: Setup Go
-        uses: actions/setup-go@v7
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          go-version: '1.27.x'
-      - name: Run tests
-        run: go test -v ./...
-      - name: Build release archives
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build one archive
         env:
-          PLATFORMS: "darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64 windows/arm64"
-          VERSION: ${{github.ref_name}}
-        run: bash ./hack/package-release.sh "$VERSION"
-      - name: Generate Homebrew formulas
-        if: startsWith(github.ref, 'refs/tags/')
-        env:
-          VERSION: ${{github.ref_name}}
+          PLATFORMS: ${{ matrix.os }}/${{ matrix.arch }}
+          CGO_ENABLED: '0'
         run: |
-          VERSION_NO_V="${VERSION#v}"
-          bash ./hack/render-homebrew-formula.sh "$VERSION" dist > dist/kekspose.rb
-          bash ./hack/render-homebrew-formula.sh "$VERSION" dist "kekspose@${VERSION_NO_V}" > "dist/kekspose@${VERSION_NO_V}.rb"
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v7
+          bash hack/package-release.sh build "$RUNNER_TEMP/package"
+          cd "$RUNNER_TEMP/package"
+          sha256sum -c checksums.txt
+          tar -tzf *.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: archive-${{ matrix.os }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/package/*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  bundle:
+    needs: [checks, integration, packages]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          pattern: archive-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/archives
+      - name: Assemble and verify the release
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          version="${RELEASE_TAG:-v0.0.0-ci.${GITHUB_SHA:0:12}}"
+          [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]
+          dist="$RUNNER_TEMP/dist"
+          mkdir "$dist"
+          for os in linux darwin windows; do
+            binary=kekspose
+            if [[ "$os" == windows ]]; then binary=kekspose.exe; fi
+            for arch in amd64 arm64; do
+              archive="$RUNNER_TEMP/archives/kekspose_build_${os}_${arch}.tar.gz"
+              tar -tzf "$archive" | grep -Fx "$binary"
+              mv "$archive" "$dist/kekspose_${version#v}_${os}_${arch}.tar.gz"
+            done
+          done
+          bash hack/render-homebrew-formula.sh "$version" "$dist" > "$dist/kekspose.rb"
+          bash hack/render-homebrew-formula.sh "$version" "$dist" "kekspose@${version#v}" > "$dist/kekspose@${version#v}.rb"
+          cd "$dist"
+          for formula in *.rb; do ruby -c "$formula"; done
+          sha256sum ./*.tar.gz ./*.rb > checksums.txt
+          sha256sum -c checksums.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: kekspose
-          path: dist/*
-      - name: Publish GitHub release assets
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v3
+          path: ${{ runner.temp }}/dist/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: bundle
+    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
-          files: dist/*
+          name: kekspose
+          path: dist
+      - name: Publish verified assets for the tested tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd dist
+          sha256sum -c checksums.txt
+          test "$(gh api "repos/$GH_REPO/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes "${flags[@]}" ./*.tar.gz ./*.rb checksums.txt

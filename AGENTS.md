@@ -1,7 +1,7 @@
 # AGENTS.md
 
 ## Workflow
-- This repo is a single Go module. Use `go test ./...` for the full test suite and `go build` for the standard build; those are the only checks wired into PR CI.
+- This repo is a single Go module. Use `go test ./...` for the full test suite and `go build` for the standard build; CI also checks formatting, modules, vet, race detection, release scripts, cross-platform archives and a live Strimzi round-trip. See `RELEASING.md`.
 - For focused verification, run `go test ./pkg/kekspose/...` or `go test ./pkg/kekspose/keks -run TestName`.
 - Use `bash ./hack/package-release.sh <version> [dist-dir]` to reproduce the Homebrew/release archives locally.
 - Keep command-line examples aligned with the real Cobra flags in `cmd/root.go`: `--kubeconfig`, `--context`, `-n/--namespace`, `-c/--cluster-name`, `-l/--listener-name`, `-p/--starting-port`, `-v`.
