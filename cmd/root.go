@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/scholzj/go-kafka-protocol/messages"
@@ -32,12 +33,26 @@ var contextName string
 var namespace string
 var clusterName string
 var listenerName string
-var startingPort uint32
+var startingPort decimalPort = 50000
 var allowUnready bool
 var allowInsecureTLS bool
 var verbose int
 var logApis []string
 var traceApis []string
+
+// Ports use decimal notation even when padded with leading zeros.
+type decimalPort uint32
+
+func (p *decimalPort) Set(value string) error {
+	number, err := strconv.ParseUint(value, 10, 16)
+	if err != nil || number == 0 {
+		return fmt.Errorf("expected a decimal port between 1 and 65535")
+	}
+	*p = decimalPort(number)
+	return nil
+}
+func (p decimalPort) String() string { return strconv.FormatUint(uint64(p), 10) }
+func (p decimalPort) Type() string   { return "port" }
 
 // rootCmd represents the base command when called without any subcommands
 var rootCmd = &cobra.Command{
@@ -72,19 +87,14 @@ var rootCmd = &cobra.Command{
 			Namespace:        namespace,
 			ClusterName:      clusterName,
 			ListenerName:     listenerName,
-			StartingPort:     startingPort,
+			StartingPort:     uint32(startingPort),
 			AllowUnready:     allowUnready,
 			AllowInsecureTLS: allowInsecureTLS,
 			LogAPIKeys:       logKeys,
 			BodyAPIKeys:      bodyKeys,
 		}
 
-		if err := kekspose.ExposeKafka(); err != nil {
-			slog.Error("Kekspose failed", "error", err)
-			return err
-		}
-
-		return nil
+		return kekspose.ExposeKafka()
 	},
 }
 
@@ -147,7 +157,7 @@ func init() {
 	rootCmd.Flags().StringVarP(&namespace, "namespace", "n", "", "Namespace of the Kafka cluster.")
 	rootCmd.Flags().StringVarP(&clusterName, "cluster-name", "c", "my-cluster", "Name of the Kafka cluster.")
 	rootCmd.Flags().StringVarP(&listenerName, "listener-name", "l", "", "Name of the listener that should be exposed.")
-	rootCmd.Flags().Uint32VarP(&startingPort, "starting-port", "p", 50000, "The starting port number. This port number will be used for the bootstrap connection and will be used as the basis to calculate the per-broker ports.")
+	rootCmd.Flags().VarP(&startingPort, "starting-port", "p", "The starting port number. This port number will be used for the bootstrap connection and will be used as the basis to calculate the per-broker ports.")
 	rootCmd.Flags().BoolVar(&allowUnready, "allow-unready", false, "Allow connecting to Kafka clusters even when the Kafka resource is not Ready.")
 	rootCmd.Flags().BoolVar(&allowInsecureTLS, "allow-insecure-tls", false, "Allow using TLS-encrypted Kafka listeners with certificate verification disabled.")
 	rootCmd.Flags().CountVarP(&verbose, "verbose", "v", "Enables verbose logging (can be repeated: -v, -vv, -vvv).")

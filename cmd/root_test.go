@@ -26,3 +26,18 @@ func TestNoPositionals(t *testing.T) {
 		require.Error(t, command.ValidateArgs([]string{"extra"}))
 	}
 }
+
+func TestStartingPortFlag(t *testing.T) {
+	original := startingPort
+	t.Cleanup(func() { startingPort = original })
+	flag := rootCmd.Flags().Lookup("starting-port")
+	require.Equal(t, "50000", flag.DefValue)
+	for _, value := range []string{"0", "65536", "-1", "", "abc"} {
+		require.Error(t, flag.Value.Set(value))
+		require.Equal(t, original, startingPort)
+	}
+	for value, want := range map[string]string{"01000": "1000", "08080": "8080", "1": "1", "65535": "65535"} {
+		require.NoError(t, flag.Value.Set(value))
+		require.Equal(t, want, flag.Value.String())
+	}
+}
