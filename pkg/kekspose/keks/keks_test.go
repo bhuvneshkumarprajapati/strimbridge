@@ -554,3 +554,26 @@ func TestMutualTLSListenerIsUnsupported(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, &plain, listener)
 }
+
+func TestPartialBrokerPoolStatus(t *testing.T) {
+	cluster := &kafkav1.Kafka{ObjectMeta: metav1.ObjectMeta{Name: "demo", Namespace: "test"}}
+	healthy := &kafkav1.KafkaNodePool{
+		ObjectMeta: metav1.ObjectMeta{Name: "healthy", Namespace: "test", Labels: map[string]string{"strimzi.io/cluster": "demo"}},
+		Spec:       &kafkav1.KafkaNodePoolSpec{Roles: []kafkav1.ProcessRoles{kafkav1.BROKER_PROCESSROLES}, Replicas: 1},
+		Status:     &kafkav1.KafkaNodePoolStatus{NodeIds: []int32{0}, Replicas: 1},
+	}
+	partial := healthy.DeepCopy()
+	partial.Name = "partial"
+	partial.Spec.Replicas = 2
+	partial.Status.Replicas = 2
+	for _, ids := range [][]int32{nil, {3}, {3, 4, 5}} {
+		partial.Status.NodeIds = ids
+		nodes, err := findNodes(fake.NewSimpleClientset(healthy, partial), cluster)
+		assert.Nil(t, nodes)
+		assert.ErrorContains(t, err, "partial reports 2 replicas")
+	}
+	partial.Spec.Roles = []kafkav1.ProcessRoles{kafkav1.CONTROLLER_PROCESSROLES}
+	nodes, err := findNodes(fake.NewSimpleClientset(healthy, partial), cluster)
+	assert.NoError(t, err)
+	assert.Equal(t, map[int32]string{0: "demo-healthy-0"}, nodes)
+}
