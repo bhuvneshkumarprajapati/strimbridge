@@ -153,11 +153,9 @@ func (k *Kekspose) ExposeKafka() error {
 }
 
 func (k *Kekspose) resolveKubeConfigPath() {
-	if k.KubeConfigPath == "" {
-		if os.Getenv("KUBECONFIG") != "" {
-			k.KubeConfigPath = os.Getenv("KUBECONFIG")
-			slog.Info("Found kubeconfig", "kubeconfig", k.KubeConfigPath)
-		} else if home := homedir.HomeDir(); home != "" {
+	// Let client-go merge the platform-specific KUBECONFIG path list.
+	if k.KubeConfigPath == "" && os.Getenv("KUBECONFIG") == "" {
+		if home := homedir.HomeDir(); home != "" {
 			k.KubeConfigPath = filepath.Join(home, ".kube", "config")
 			slog.Info("Found kubeconfig", "kubeconfig", k.KubeConfigPath)
 		}
