@@ -150,3 +150,46 @@ func generateTestCertificate(t *testing.T) tls.Certificate {
 }
 
 var _ httpstream.Stream = (*testStream)(nil)
+
+type setupStream struct {
+	httpstream.Stream
+	reset bool
+}
+
+func (s *setupStream) Reset() error              { s.reset = true; return nil }
+func (s *setupStream) Close() error              { return nil }
+func (s *setupStream) Read([]byte) (int, error)  { return 0, io.EOF }
+func (s *setupStream) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+type setupConnection struct {
+	httpstream.Connection
+	first                   http.Header
+	errorStream, dataStream *setupStream
+}
+
+func (c *setupConnection) CreateStream(h http.Header) (httpstream.Stream, error) {
+	if c.first == nil {
+		c.first = h
+		return c.errorStream, nil
+	}
+	if c.dataStream == nil {
+		return nil, io.ErrClosedPipe
+	}
+	return c.dataStream, nil
+}
+func (c *setupConnection) RemoveStreams(...httpstream.Stream) {}
+
+func TestFailedStreamSetup(t *testing.T) {
+	for _, data := range []*setupStream{nil, {}} {
+		streams := &setupConnection{errorStream: &setupStream{}, dataStream: data}
+		pf := ProxiedForwarder{streamConn: streams, useTLS: true}
+		local, peer := net.Pipe()
+		pf.handleConnection(local, ProxiedPort{Local: 50000, Remote: 9092})
+		peer.Close()
+		assert.Equal(t, "error", streams.first.Get("streamType"))
+		assert.True(t, streams.errorStream.reset)
+		if data != nil {
+			assert.True(t, data.reset)
+		}
+	}
+}
