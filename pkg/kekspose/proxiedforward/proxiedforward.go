@@ -416,32 +416,32 @@ func (pf *ProxiedForwarder) handleConnection(conn net.Conn, port ProxiedPort) {
 	}
 	defer pf.streamConn.RemoveStreams(dataStream)
 
-	brokerConn, err := establishBrokerConn(dataStream, pf.useTLS)
-	if err != nil {
-		_ = dataStream.Reset()
-		_ = errorStream.Reset()
-		utilruntime.HandleError(fmt.Errorf("error establishing TLS for port %d -> %d: %v", port.Local, port.Remote, err))
-		return
-	}
-
-	// Proxy the connection. Engine.Proxy blocks until both directions are torn down (an EOF or error
-	// on either side cancels the other), so it replaces the old goroutine + shutdown-channel dance.
-	// Tie its lifetime to the forwarder's stop signal so a shutdown unblocks an idle connection.
+	// Watch for shutdown before the TLS handshake, which may block reading from the pod.
+	stream := &brokerStream{Stream: dataStream}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
 		select {
 		case <-pf.stopChan:
 			cancel()
+			_ = stream.Close()
 		case <-ctx.Done():
 		}
 	}()
-	_ = pf.engine.Proxy(ctx, conn, brokerConn)
 
-	// reset dataStream to discard any unsent data, preventing port forwarding from being blocked.
-	// we must reset dataStream before waiting on errorChan, otherwise,
-	// the blocking data will affect errorStream and cause <-errorChan to block indefinitely.
-	_ = dataStream.Reset()
+	brokerConn, err := establishBrokerConn(stream, pf.useTLS)
+	if err != nil {
+		_ = stream.Close()
+		_ = errorStream.Reset()
+		if ctx.Err() == nil {
+			utilruntime.HandleError(fmt.Errorf("error establishing TLS for port %d -> %d: %v", port.Local, port.Remote, err))
+		}
+		return
+	}
+
+	_ = pf.engine.Proxy(ctx, conn, brokerConn)
+	// Ensure the stream is released before waiting for the kubelet error response.
+	_ = stream.Close()
 
 	// always expect something on errorChan (it may be nil)
 	err = <-errorChan
@@ -449,6 +449,21 @@ func (pf *ProxiedForwarder) handleConnection(conn net.Conn, port ProxiedPort) {
 		utilruntime.HandleError(err)
 		pf.streamConn.Close()
 	}
+}
+
+// SPDY Close sends a write-side FIN. Proxy needs a full close to unblock the
+// other copy direction when the client disconnects or the forwarder stops.
+type brokerStream struct {
+	httpstream.Stream
+	once sync.Once
+	err  error
+}
+
+func (s *brokerStream) Close() error {
+	s.once.Do(func() {
+		s.err = errors.Join(s.Stream.Close(), s.Stream.Reset())
+	})
+	return s.err
 }
 
 func establishBrokerConn(dataStream httpstream.Stream, useTLS bool) (io.ReadWriteCloser, error) {
