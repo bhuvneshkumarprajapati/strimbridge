@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -293,4 +294,65 @@ func TestLocalhostCannotShareBrokerPortWithAnotherProcess(t *testing.T) {
 	defer pf.Close()
 	require.Error(t, pf.listenOnPort(&port))
 	require.Empty(t, pf.listeners)
+}
+
+// Like SPDY, Close only closes the write half. A pending read needs Reset.
+type halfClosedStream struct {
+	httpstream.Stream
+	reading chan struct{}
+	reset   chan struct{}
+	once    sync.Once
+}
+
+func (s *halfClosedStream) Read([]byte) (int, error) {
+	close(s.reading)
+	<-s.reset
+	return 0, io.EOF
+}
+func (s *halfClosedStream) Close() error                { return nil }
+func (s *halfClosedStream) Reset() error                { s.once.Do(func() { close(s.reset) }); return nil }
+func (s *halfClosedStream) Write(b []byte) (int, error) { return len(b), nil }
+func (s *halfClosedStream) Headers() http.Header        { return http.Header{} }
+
+type idleConnection struct {
+	httpstream.Connection
+	data *halfClosedStream
+}
+
+func (c idleConnection) CreateStream(h http.Header) (httpstream.Stream, error) {
+	if h.Get("streamType") == "error" {
+		return &setupStream{}, nil
+	}
+	return c.data, nil
+}
+func (c idleConnection) RemoveStreams(...httpstream.Stream) {}
+
+func TestIdleStreamCancellation(t *testing.T) {
+	for _, useTLS := range []bool{false, true} {
+		t.Run(map[bool]string{false: "client disconnect", true: "shutdown during handshake"}[useTLS], func(t *testing.T) {
+			data := &halfClosedStream{reading: make(chan struct{}), reset: make(chan struct{})}
+			defer data.Reset()
+			stop := make(chan struct{})
+			pf := ProxiedForwarder{streamConn: idleConnection{data: data}, engine: proksy.NewEngine(), stopChan: stop, useTLS: useTLS}
+			local, peer := net.Pipe()
+			defer peer.Close()
+			done := make(chan struct{})
+			go func() { defer close(done); pf.handleConnection(local, ProxiedPort{Local: 50000, Remote: 9092}) }()
+			select {
+			case <-data.reading:
+			case <-time.After(3 * time.Second):
+				t.Fatal("stream did not start reading")
+			}
+			if useTLS {
+				close(stop)
+			} else {
+				peer.Close()
+			}
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("pending read prevented shutdown")
+			}
+		})
+	}
 }
