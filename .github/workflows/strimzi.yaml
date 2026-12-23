@@ -62,6 +62,10 @@ jobs:
                   type: internal
                   port: 9092
                   tls: false
+                - name: encrypted
+                  type: internal
+                  port: 9094
+                  tls: true
               config:
                 offsets.topic.replication.factor: 1
                 transaction.state.log.replication.factor: 1
@@ -88,24 +92,30 @@ jobs:
               assert result.returncode != 0 and "address already in use" in result.stderr
               assert "Port forwarding is ready" not in result.stderr
           PYTHON
-          ./kekspose --context kind-integration -n myproject -c demo --allow-insecure-tls -p 19093 >proxy.log 2>&1 &
-          pid=$!
-          trap 'kill -TERM "$pid" 2>/dev/null || true; cat proxy.log' EXIT
-          for i in {1..60}; do
-            kill -0 "$pid"
-            if grep -q 'Port forwarding is ready' proxy.log; then break; fi
-            sleep 1
+          for mode in auto encrypted; do
+            args=()
+            if [[ "$mode" == encrypted ]]; then
+              args=(-l encrypted)
+            fi
+            ./kekspose --context kind-integration -n myproject -c demo --allow-insecure-tls "${args[@]}" -p 19093 >proxy.log 2>&1 &
+            pid=$!
+            trap 'kill -TERM "$pid" 2>/dev/null || true; cat proxy.log' EXIT
+            for i in {1..60}; do
+              kill -0 "$pid"
+              if grep -q 'Port forwarding is ready' proxy.log; then break; fi
+              sleep 1
+            done
+            grep -q 'Port forwarding is ready' proxy.log
+            timeout 30 kcat -b localhost:19093 -L >metadata.txt 2>&1
+            grep -F 'at localhost:19093' metadata.txt
+            printf 'round-trip\n' | timeout 60 kcat -b localhost:19093 -P -t "integration-$mode"
+            timeout 60 kcat -b localhost:19093 -C -t "integration-$mode" -p 0 -o beginning -c 1 -q >record.txt
+            grep -Fx 'round-trip' record.txt
+            kill -TERM "$pid"
+            wait "$pid"
+            trap - EXIT
+            grep -q 'Shutting down' proxy.log
           done
-          grep -q 'Port forwarding is ready' proxy.log
-          timeout 30 kcat -b localhost:19093 -L >metadata.txt 2>&1
-          grep -F 'at localhost:19093' metadata.txt
-          printf 'round-trip\n' | timeout 60 kcat -b localhost:19093 -P -t integration
-          timeout 60 kcat -b localhost:19093 -C -t integration -p 0 -o beginning -c 1 -q >record.txt
-          grep -Fx 'round-trip' record.txt
-          kill -TERM "$pid"
-          wait "$pid"
-          trap - EXIT
-          grep -q 'Shutting down' proxy.log
       - name: Show deployment diagnostics
         if: failure()
         run: |
