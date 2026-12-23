@@ -1,0 +1,94 @@
+name: Strimzi integration
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/strimzi.yaml'
+permissions:
+  contents: read
+
+jobs:
+  round-trip:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Build and install test tools
+        run: |
+          go build -o kekspose .
+          go install sigs.k8s.io/kind@v0.30.0
+          sudo apt-get update -qq
+          sudo apt-get install -y kcat
+      - name: Deploy Strimzi to a disposable cluster
+        run: |
+          kind create cluster --name integration --wait 2m
+          kubectl create namespace myproject
+          curl -fsSL --retry 3 https://github.com/strimzi/strimzi-kafka-operator/releases/download/0.49.0/strimzi-cluster-operator-0.49.0.yaml -o "$RUNNER_TEMP/operator.yaml"
+          kubectl create -n myproject -f "$RUNNER_TEMP/operator.yaml"
+          kubectl rollout status -n myproject deployment/strimzi-cluster-operator --timeout=3m
+          kubectl create -n myproject -f - <<'YAML'
+          apiVersion: kafka.strimzi.io/v1
+          kind: KafkaNodePool
+          metadata:
+            name: mixed
+            labels:
+              strimzi.io/cluster: demo
+          spec:
+            replicas: 1
+            roles: [controller, broker]
+            storage:
+              type: ephemeral
+          ---
+          apiVersion: kafka.strimzi.io/v1
+          kind: Kafka
+          metadata:
+            name: demo
+          spec:
+            kafka:
+              version: 4.1.1
+              listeners:
+                - name: plain
+                  type: internal
+                  port: 9092
+                  tls: false
+              config:
+                offsets.topic.replication.factor: 1
+                transaction.state.log.replication.factor: 1
+                transaction.state.log.min.isr: 1
+                default.replication.factor: 1
+                min.insync.replicas: 1
+          YAML
+          kubectl wait -n myproject kafka/demo --for=condition=Ready --timeout=8m
+      - name: Check metadata and round-trip a record through the proxy
+        run: |
+          ./kekspose --context kind-integration -n myproject -c demo -l plain -p 19093 >proxy.log 2>&1 &
+          pid=$!
+          trap 'kill -TERM "$pid" 2>/dev/null || true; cat proxy.log' EXIT
+          for i in {1..60}; do
+            kill -0 "$pid"
+            if grep -q 'Port forwarding is ready' proxy.log; then break; fi
+            sleep 1
+          done
+          grep -q 'Port forwarding is ready' proxy.log
+          timeout 30 kcat -b localhost:19093 -L >metadata.txt 2>&1
+          grep -F 'at localhost:19093' metadata.txt
+          printf 'round-trip\n' | timeout 60 kcat -b localhost:19093 -P -t integration
+          timeout 60 kcat -b localhost:19093 -C -t integration -p 0 -o beginning -c 1 -q >record.txt
+          grep -Fx 'round-trip' record.txt
+          kill -TERM "$pid"
+          wait "$pid"
+          trap - EXIT
+          grep -q 'Shutting down' proxy.log
+      - name: Show deployment diagnostics
+        if: failure()
+        run: |
+          kubectl get kafka,kafkanodepool,pods -n myproject -o wide || true
+          kubectl logs -n myproject deployment/strimzi-cluster-operator --tail=80 || true
+      - name: Remove disposable cluster
+        if: always()
+        run: kind delete cluster --name integration
