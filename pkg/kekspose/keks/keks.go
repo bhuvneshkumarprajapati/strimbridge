@@ -183,6 +183,10 @@ func findNodes(strimzi strimziclient.Interface, kafka *strimziapi.Kafka) (map[in
 		}
 		if slices.Contains(nodePool.Spec.Roles, strimziapi.BROKER_PROCESSROLES) {
 			if nodePool.Status != nil && len(nodePool.Status.NodeIds) > 0 {
+				// A cluster recreated under the same name can still have pools reporting the old ID.
+				if kafka.Status != nil && kafka.Status.ClusterId != "" && nodePool.Status.ClusterId != "" && kafka.Status.ClusterId != nodePool.Status.ClusterId {
+					return nil, fmt.Errorf("broker pool %s belongs to a different Kafka cluster than %s", nodePool.Name, kafka.Name)
+				}
 				for _, nodeId := range nodePool.Status.NodeIds {
 					if nodeId < 0 {
 						return nil, fmt.Errorf("invalid broker ID %d in node pool %s", nodeId, nodePool.Name)
