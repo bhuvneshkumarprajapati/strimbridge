@@ -464,3 +464,23 @@ func TestAutoSelectTLSListenerWithAllowInsecureTLS(t *testing.T) {
 	assert.Equal(t, "tls-first", keks.ListenerName)
 	assert.Equal(t, uint32(9093), keks.Port)
 }
+
+func TestInvalidBrokerPools(t *testing.T) {
+	cluster := &kafkav1.Kafka{ObjectMeta: metav1.ObjectMeta{Name: "demo", Namespace: "test"}}
+	pool := func(name string, id int32) *kafkav1.KafkaNodePool {
+		return &kafkav1.KafkaNodePool{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cluster.Namespace, Labels: map[string]string{"strimzi.io/cluster": cluster.Name}},
+			Spec:       &kafkav1.KafkaNodePoolSpec{Roles: []kafkav1.ProcessRoles{kafkav1.BROKER_PROCESSROLES}},
+			Status:     &kafkav1.KafkaNodePoolStatus{NodeIds: []int32{id}},
+		}
+	}
+	nodes, err := findNodes(fake.NewSimpleClientset(pool("a", 2), pool("b", 2)), cluster)
+	assert.Nil(t, nodes)
+	assert.ErrorContains(t, err, "duplicate broker ID 2")
+	_, err = findNodes(fake.NewSimpleClientset(pool("a", -1)), cluster)
+	assert.ErrorContains(t, err, "invalid broker ID -1")
+	incomplete := pool("a", 0)
+	incomplete.Spec = nil
+	_, err = findNodes(fake.NewSimpleClientset(incomplete), cluster)
+	assert.ErrorContains(t, err, "missing spec")
+}

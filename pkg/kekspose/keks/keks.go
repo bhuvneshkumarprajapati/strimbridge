@@ -163,14 +163,24 @@ func findNodes(strimzi strimziclient.Interface, kafka *strimziapi.Kafka) (map[in
 
 	nodePools, err := strimzi.KafkaV1().KafkaNodePools(kafka.Namespace).List(context.TODO(), v1.ListOptions{LabelSelector: "strimzi.io/cluster=" + kafka.Name})
 	if err != nil {
-		return nil, fmt.Errorf("failed to list Kafka Node Pools: %v", err)
+		return nil, fmt.Errorf("failed to list Kafka Node Pools: %w", err)
 	}
 
 	for _, nodePool := range nodePools.Items {
+		if nodePool.Spec == nil {
+			return nil, fmt.Errorf("Kafka node pool %s is missing spec", nodePool.Name)
+		}
 		if slices.Contains(nodePool.Spec.Roles, strimziapi.BROKER_PROCESSROLES) {
 			if nodePool.Status != nil && len(nodePool.Status.NodeIds) > 0 {
 				for _, nodeId := range nodePool.Status.NodeIds {
-					nodes[nodeId] = fmt.Sprintf("%s-%s-%d", kafka.Name, nodePool.Name, nodeId)
+					if nodeId < 0 {
+						return nil, fmt.Errorf("invalid broker ID %d in node pool %s", nodeId, nodePool.Name)
+					}
+					pod := fmt.Sprintf("%s-%s-%d", kafka.Name, nodePool.Name, nodeId)
+					if previous, found := nodes[nodeId]; found {
+						return nil, fmt.Errorf("duplicate broker ID %d for pods %s and %s", nodeId, previous, pod)
+					}
+					nodes[nodeId] = pod
 				}
 			}
 		}
