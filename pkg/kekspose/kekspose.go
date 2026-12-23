@@ -128,14 +128,12 @@ func (k *Kekspose) ExposeKafka() error {
 		}(pf)
 	}
 
-	// Wait for forwarders readiness
-	for _, pf := range portForwarders {
-		select {
-		case <-pf.Ready:
-		case err := <-errors:
-			stopPortForwarders()
-			return fmt.Errorf("failed forwarding ports: %w", err)
+	if err := waitForReady(ctx, portForwarders, errors); err != nil {
+		stopPortForwarders()
+		if ctx.Err() != nil {
+			return nil
 		}
+		return fmt.Errorf("failed forwarding ports: %w", err)
 	}
 
 	slog.Info("Port forwarding is ready")
@@ -153,6 +151,19 @@ func (k *Kekspose) ExposeKafka() error {
 		stopPortForwarders()
 		return fmt.Errorf("failed forwarding ports: %w", err)
 	}
+}
+
+func waitForReady(ctx context.Context, forwarders []*PortForwarder, failures <-chan error) error {
+	for _, pf := range forwarders {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-pf.Ready:
+		case err := <-failures:
+			return err
+		}
+	}
+	return ctx.Err()
 }
 
 func (k *Kekspose) resolveKubeConfigPath() {
