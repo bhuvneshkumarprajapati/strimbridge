@@ -30,6 +30,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -225,22 +226,23 @@ func (pf *ProxiedForwarder) ForwardPorts() error {
 func (pf *ProxiedForwarder) forward() error {
 	var err error
 
-	listenSuccess := false
+	bound := make([]ProxiedPort, 0, len(pf.ports))
 	for i := range pf.ports {
 		port := &pf.ports[i]
 		err = pf.listenOnPort(port)
 		switch {
 		case err == nil:
-			listenSuccess = true
+			bound = append(bound, *port)
 		default:
 			slog.Error("Unable to listen", "port", port.Local, "error", err)
 		}
 	}
 
-	if !listenSuccess {
+	if len(bound) == 0 {
 		return fmt.Errorf("unable to listen on any of the requested ports: %v", pf.ports)
 	}
 
+	pf.ports = bound
 	if pf.Ready != nil {
 		close(pf.Ready)
 	}
@@ -259,35 +261,30 @@ func (pf *ProxiedForwarder) forward() error {
 // An error is raised based on address groups (default and localhost) and their failure modes
 func (pf *ProxiedForwarder) listenOnPort(port *ProxiedPort) error {
 	var errors []error
+	var pending []net.Listener
 	failCounters := make(map[string]int, 2)
 	successCounters := make(map[string]int, 2)
 	for _, addr := range pf.addresses {
-		err := pf.listenOnPortAndAddress(port, addr.protocol, addr.address)
+		listener, err := pf.getListener(addr.protocol, addr.address, port)
 		if err != nil {
 			errors = append(errors, err)
 			failCounters[addr.failureMode]++
 		} else {
+			pending = append(pending, listener)
 			successCounters[addr.failureMode]++
 		}
 	}
-	if successCounters["all"] == 0 && failCounters["all"] > 0 {
-		return fmt.Errorf("%s: %v", "Listeners failed to create with the following errors", errors)
+	// Only start accepting connections once all required addresses are bound.
+	if (successCounters["all"] == 0 && failCounters["all"] > 0) || failCounters["any"] > 0 {
+		for _, listener := range pending {
+			_ = listener.Close()
+		}
+		return fmt.Errorf("Listeners failed to create with the following errors: %v", errors)
 	}
-	if failCounters["any"] > 0 {
-		return fmt.Errorf("%s: %v", "Listeners failed to create with the following errors", errors)
+	for _, listener := range pending {
+		pf.listeners = append(pf.listeners, listener)
+		go pf.waitForConnection(listener, *port)
 	}
-	return nil
-}
-
-// listenOnPortAndAddress delegates listener creation and waits for new connections
-// in the background
-func (pf *ProxiedForwarder) listenOnPortAndAddress(port *ProxiedPort, protocol string, address string) error {
-	listener, err := pf.getListener(protocol, address, port)
-	if err != nil {
-		return err
-	}
-	pf.listeners = append(pf.listeners, listener)
-	go pf.waitForConnection(listener, *port)
 	return nil
 }
 
@@ -458,7 +455,7 @@ func (pf *ProxiedForwarder) GetPorts() ([]ProxiedPort, error) {
 	}
 	select {
 	case <-pf.Ready:
-		return pf.ports, nil
+		return slices.Clone(pf.ports), nil
 	default:
 		return nil, fmt.Errorf("listeners not ready")
 	}
