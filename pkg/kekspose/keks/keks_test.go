@@ -502,3 +502,19 @@ func TestIncompleteListenerConfiguration(t *testing.T) {
 		}
 	}
 }
+
+func TestStaleReadyCondition(t *testing.T) {
+	cluster := &kafkav1.Kafka{
+		ObjectMeta: metav1.ObjectMeta{Name: "demo", Namespace: "test", Generation: 3},
+		Status:     &kafkav1.KafkaStatus{ObservedGeneration: 2, Conditions: []kafkav1.Condition{{Type: "Ready", Status: "True"}}},
+	}
+	client := fake.NewSimpleClientset(cluster)
+	_, err := findKafka(client, cluster.Namespace, cluster.Name, false)
+	assert.ErrorContains(t, err, "not ready")
+	_, err = findKafka(client, cluster.Namespace, cluster.Name, true)
+	assert.NoError(t, err)
+	cluster.Status.ObservedGeneration = 3
+	assert.True(t, isKafkaReady(cluster))
+	cluster.Status.ObservedGeneration = 0
+	assert.True(t, isKafkaReady(cluster), "older resources can omit observedGeneration")
+}
